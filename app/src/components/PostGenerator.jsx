@@ -8,16 +8,20 @@ const STYLES = [
 
 export default function PostGenerator({ product }) {
   const [loadingStyle, setLoadingStyle] = useState(null);
-  const [result, setResult] = useState("");
+  const [body, setBody] = useState("");
+  const [reply, setReply] = useState("");
   const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
+  const [copiedBody, setCopiedBody] = useState(false);
+  const [copiedReply, setCopiedReply] = useState(false);
 
   const handleGenerate = async (style) => {
     if (!product) return;
     setLoadingStyle(style);
     setError("");
-    setResult("");
-    setCopied(false);
+    setBody("");
+    setReply("");
+    setCopiedBody(false);
+    setCopiedReply(false);
 
     try {
       const res = await fetch(`${WORKER_URL}/generate-post`, {
@@ -27,6 +31,8 @@ export default function PostGenerator({ product }) {
           itemName: product.itemName,
           itemPrice: product.itemPrice,
           itemCaption: product.itemCaption || "",
+          affiliateUrl: product.affiliateUrl || "",
+          itemUrl: product.itemUrl || "",
           style,
         }),
       });
@@ -36,7 +42,8 @@ export default function PostGenerator({ product }) {
         throw new Error(data.error || `生成に失敗しました (${res.status})`);
       }
 
-      setResult(data.text);
+      setBody(data.body);
+      setReply(data.reply);
     } catch (e) {
       setError(e.message);
     } finally {
@@ -44,10 +51,10 @@ export default function PostGenerator({ product }) {
     }
   };
 
-  const handleCopy = async () => {
-    if (!result) return;
+  const handleCopy = async (text, setCopied) => {
+    if (!text) return;
     try {
-      await navigator.clipboard.writeText(result);
+      await navigator.clipboard.writeText(text);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -73,11 +80,20 @@ export default function PostGenerator({ product }) {
             ))}
           </div>
           {error && <p className="error">{error}</p>}
-          {result && (
+          {body && (
             <>
-              <div className="post-output">{result}</div>
-              <button onClick={handleCopy}>投稿文をコピー</button>
-              {copied && <span className="hint"> コピーしました</span>}
+              <h3>本文</h3>
+              <div className="post-output">{body}</div>
+              <button onClick={() => handleCopy(body, setCopiedBody)}>本文をコピー</button>
+              {copiedBody && <span className="hint"> コピーしました</span>}
+            </>
+          )}
+          {reply && (
+            <>
+              <h3>返信欄</h3>
+              <div className="post-output">{reply}</div>
+              <button onClick={() => handleCopy(reply, setCopiedReply)}>返信欄をコピー</button>
+              {copiedReply && <span className="hint"> コピーしました</span>}
             </>
           )}
         </>

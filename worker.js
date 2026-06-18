@@ -15,33 +15,50 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
-const STYLE_PROMPTS = {
-  A: ({ itemName, price, caption }) => `あなたはThreads(SNS)の投稿文を作るコピーライターです。以下の商品情報をもとに、次のルールを厳密に守ってThreadsの投稿文を1つだけ作成してください。
-
-【ルール】
-- 本文は2〜3行の短い「共感フック」のみで構成する
-- 商品の説明や特徴の紹介は一切しない
+const COMMON_RULES = `【本文(body)のルール】
+- 1行目は読む人目線の「フック」にする（自虐・ツッコミ系もOK。ただし商品にマイナスイメージをつけない）
 - 本文中に商品名を入れない
+- 「こちら」「ここから」という言葉は使わない
+
+【クリック理由(clickReason)のルール】
+- 商品にもっとも合うものを1つだけ選び、一文で書く
+  - 価格型: 例「これで○円台？」のように価格の意外性を伝える
+  - 緊急型: 例「セール中の今が一番安い」のようにタイミングの良さを伝える
+  - 口コミ型: 例「★4.8の理由、見ればわかる」のように評価の高さを伝える
+  - 権威型: 例「楽天○冠の実力」のように受賞歴・ランキングを伝える
+- 「こちら」「ここから」という言葉は使わない
+
+【ハッシュタグ(hashtags)のルール】
+- 商品のカテゴリが伝わるハッシュタグを3〜4個作成する（「#」付き）
+- 最後に必ず「#PR」を含める
+
+【出力形式】
+前置き・説明・コードブロックは一切付けず、以下のJSON形式のみを1行で出力してください。
+{"body": "本文。複数行の場合は\\nで改行する", "clickReason": "クリック理由の一文", "hashtags": ["#タグ1", "#タグ2", "#タグ3"]}`;
+
+const STYLE_PROMPTS = {
+  A: ({ itemName, price, caption }) => `あなたはThreads(SNS)の投稿文を作るコピーライターです。以下の商品情報をもとに、次のルールを厳密に守ってJSONを1つだけ作成してください。
+
+${COMMON_RULES}
+
+【本文(body)の追加ルール】
+- 1行目のフックに続けて1〜2行の補足を加え、全体で2〜3行の短い「共感フック」にまとめる
+- 商品の説明や特徴の紹介は一切しない
 - 本文の最後に絵文字を1個だけ入れる
-- 本文のあとに改行し、ハッシュタグを並べる
-- ハッシュタグには商品のカテゴリが伝わる単語を含め、商品名が間接的に伝わるようにする
-- ハッシュタグの最後に必ず「#PR」を入れる
-- 投稿文の本文以外（前置きや説明）は一切出力しない
 
 【商品情報】
 商品名: ${itemName}
 価格: ${price}円
 商品説明: ${caption || "なし"}`,
 
-  B: ({ itemName, price, caption }) => `あなたはThreads(SNS)の投稿文を作るコピーライターです。以下の商品情報をもとに、次のルールを厳密に守ってThreadsの投稿文を1つだけ作成してください。
+  B: ({ itemName, price, caption }) => `あなたはThreads(SNS)の投稿文を作るコピーライターです。以下の商品情報をもとに、次のルールを厳密に守ってJSONを1つだけ作成してください。
 
-【ルール】
-- 本文は日常の「あるある」から始まる3〜4行で構成する
+${COMMON_RULES}
+
+【本文(body)の追加ルール】
+- 1行目のフックに続けて、日常の「あるある」を1〜2行加え、全体で3〜4行で構成する
 - 文体は「です・ます調」で統一する
 - 最後の行で商品のカテゴリにさらっと触れる（商品名を強く押し出さない）
-- 本文のあとに改行し、ハッシュタグを3〜4個並べる
-- ハッシュタグの最後に必ず「#PR」を入れる
-- 投稿文の本文以外（前置きや説明）は一切出力しない
 
 【商品情報】
 商品名: ${itemName}
@@ -68,10 +85,20 @@ async function handleGeneratePost(request, env) {
   }
 
   const { itemName, itemPrice, itemCaption, style } = payload || {};
+  let { affiliateUrl, itemUrl } = payload || {};
   const buildPrompt = STYLE_PROMPTS[style];
 
   if (!itemName || !buildPrompt) {
     return jsonResponse({ error: "itemName と style ('A' または 'B') は必須です" }, 400);
+  }
+
+  // affiliateId付きでAPIを呼ぶとitemUrlも同じアフィリエイトURLになるため、そのまま代替として使える
+  if (!affiliateUrl && itemUrl) {
+    affiliateUrl = itemUrl;
+  }
+
+  if (!affiliateUrl) {
+    return jsonResponse({ error: "affiliateUrl が取得できませんでした。itemUrl も未指定です" }, 400);
   }
 
   if (!env.ANTHROPIC_API_KEY) {
@@ -107,9 +134,24 @@ async function handleGeneratePost(request, env) {
     );
   }
 
-  const text = data.content?.[0]?.text?.trim() || "";
+  const rawText = data.content?.[0]?.text?.trim() || "";
+  const jsonText = rawText.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
 
-  return jsonResponse({ text });
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return jsonResponse({ error: "投稿文の生成結果を解析できませんでした" }, 502);
+  }
+
+  const { body, clickReason, hashtags } = parsed || {};
+  if (!body || !clickReason || !Array.isArray(hashtags)) {
+    return jsonResponse({ error: "投稿文の生成結果が不正な形式です" }, 502);
+  }
+
+  const reply = `${clickReason}\nPR Rakuten ${affiliateUrl}\n${hashtags.join(" ")}`;
+
+  return jsonResponse({ body, reply });
 }
 
 export default {
@@ -144,24 +186,52 @@ export default {
       "User-Agent": "Mozilla/5.0",
     };
 
-    console.log("Rakuten request URL:", target.toString());
-    console.log("Rakuten request headers:", JSON.stringify(requestHeaders));
-
     const upstreamResponse = await fetch(target.toString(), {
       headers: requestHeaders,
     });
 
     const body = await upstreamResponse.text();
 
-    console.log("Rakuten response status:", upstreamResponse.status);
-    console.log("Rakuten response body:", body);
+    if (!upstreamResponse.ok) {
+      return new Response(body, {
+        status: upstreamResponse.status,
+        headers: { "Content-Type": "application/json; charset=utf-8", ...CORS_HEADERS },
+      });
+    }
 
-    return new Response(body, {
-      status: upstreamResponse.status,
-      headers: {
-        "Content-Type": "application/json; charset=utf-8",
-        ...CORS_HEADERS,
-      },
+    let parsed;
+    try {
+      parsed = JSON.parse(body);
+    } catch (e) {
+      return new Response(body, {
+        status: 502,
+        headers: { "Content-Type": "application/json; charset=utf-8", ...CORS_HEADERS },
+      });
+    }
+
+    const processedItems = (parsed.Items || []).map((wrapper) => {
+      const item = wrapper.Item ?? wrapper;
+      const itemUrl = item.itemUrl || "";
+      const affiliateUrl = item.affiliateUrl || itemUrl;
+      return {
+        Item: {
+          itemCode: item.itemCode,
+          itemName: item.itemName,
+          itemPrice: item.itemPrice,
+          itemCaption: item.itemCaption || "",
+          itemUrl,
+          affiliateUrl,
+          mediumImageUrls: item.mediumImageUrls || [],
+          shopName: item.shopName || "",
+        },
+      };
+    });
+
+    return jsonResponse({
+      count: parsed.count,
+      page: parsed.page,
+      hits: parsed.hits,
+      Items: processedItems,
     });
   },
 };
