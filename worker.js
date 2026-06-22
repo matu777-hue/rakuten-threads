@@ -153,7 +153,17 @@ async function handleGeneratePost(request, env) {
   return jsonResponse({ body, reply });
 }
 
-async function handleResearch(env) {
+async function handleResearch(request, env) {
+  const url = new URL(request.url);
+  const minReview = Number(url.searchParams.get("minReview") ?? 100);
+  const w1 = Number(url.searchParams.get("w1") ?? 3);
+  const w2 = Number(url.searchParams.get("w2") ?? 1);
+  const w3 = Number(url.searchParams.get("w3") ?? 0.1);
+  const excludeCodes = (url.searchParams.get("exclude") ?? "")
+    .split(",")
+    .map((code) => code.trim())
+    .filter(Boolean);
+
   const requestHeaders = {
     Referer: REFERER,
     Origin: REFERER,
@@ -200,7 +210,7 @@ async function handleResearch(env) {
 
   console.log(data.Items?.[0]);
 
-  const items = (data.Items || []).map((wrapper) => {
+  const allItems = (data.Items || []).map((wrapper) => {
     const item = wrapper.Item ?? wrapper;
     return {
       rank: item.rank,
@@ -215,7 +225,21 @@ async function handleResearch(env) {
     };
   });
 
-  return jsonResponse({ count: items.length, items });
+  const beforeExclude = allItems
+    .filter((item) => item.availability === 1)
+    .filter((item) => item.reviewCount >= minReview);
+
+  const items = beforeExclude
+    .filter((item) => !excludeCodes.includes(item.itemCode?.trim()))
+    .map((item) => ({
+      ...item,
+      score: Math.log10(item.reviewCount + 1) * w1 + item.reviewAverage * w2 - item.rank * w3,
+    }))
+    .sort((a, b) => b.score - a.score);
+
+  const excludedCount = beforeExclude.length - items.length;
+
+  return jsonResponse({ rawCount: allItems.length, count: items.length, excludedCount, items });
 }
 
 export default {
@@ -231,7 +255,7 @@ export default {
     }
 
     if (request.method === "GET" && url.pathname === "/research") {
-      return handleResearch(env);
+      return handleResearch(request, env);
     }
 
     const keyword = url.searchParams.get("keyword");
