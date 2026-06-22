@@ -1,7 +1,6 @@
 const RAKUTEN_ENDPOINT = "https://openapi.rakuten.co.jp/ichibams/api/IchibaItem/Search/20220601";
+const RAKUTEN_RANKING_ENDPOINT = "https://openapi.rakuten.co.jp/ichibaranking/api/IchibaItem/Ranking/20220601";
 
-const APP_ID = "637f822f-b884-4dd9-adc0-709cb8e42f68";
-const ACCESS_KEY = "pk_BAn6HqtgPCZ1vMY9vyUiNeLyP51YthkyTDZQMyinxVS";
 const AFFILIATE_ID = "549c0c78.6b38b67e.549c0c79.2b9d1e27";
 const REFERER = "https://rough-breeze-97b5.matukoma777.workers.dev";
 
@@ -154,6 +153,71 @@ async function handleGeneratePost(request, env) {
   return jsonResponse({ body, reply });
 }
 
+async function handleResearch(env) {
+  const requestHeaders = {
+    Referer: REFERER,
+    Origin: REFERER,
+    "User-Agent": "Mozilla/5.0",
+  };
+
+  async function callRanking(params) {
+    const target = new URL(RAKUTEN_RANKING_ENDPOINT);
+    Object.entries(params).forEach(([key, value]) => target.searchParams.set(key, value));
+    const upstreamResponse = await fetch(target.toString(), { headers: requestHeaders });
+    const text = await upstreamResponse.text();
+    return { upstreamResponse, text };
+  }
+
+  const baseParams = {
+    applicationId: env.RAKUTEN_APP_ID,
+    affiliateId: AFFILIATE_ID,
+    genreId: "215783",
+    format: "json",
+  };
+
+  let { upstreamResponse, text } = await callRanking(baseParams);
+
+  if (!upstreamResponse.ok) {
+    ({ upstreamResponse, text } = await callRanking({ ...baseParams, accessKey: env.RAKUTEN_ACCESS_KEY }));
+  }
+
+  if (!upstreamResponse.ok) {
+    return new Response(text, {
+      status: upstreamResponse.status,
+      headers: { "Content-Type": "application/json; charset=utf-8", ...CORS_HEADERS },
+    });
+  }
+
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return new Response(text, {
+      status: 502,
+      headers: { "Content-Type": "application/json; charset=utf-8", ...CORS_HEADERS },
+    });
+  }
+
+  console.log(data.Items?.[0]);
+
+  const items = (data.Items || []).map((wrapper) => {
+    const item = wrapper.Item ?? wrapper;
+    return {
+      rank: item.rank,
+      itemName: item.itemName,
+      itemPrice: item.itemPrice,
+      reviewCount: item.reviewCount,
+      reviewAverage: item.reviewAverage,
+      availability: item.availability,
+      shopName: item.shopName,
+      itemCode: item.itemCode,
+      affiliateUrl: item.affiliateUrl,
+    };
+  });
+
+  return jsonResponse({ count: items.length, items });
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
@@ -166,14 +230,18 @@ export default {
       return handleGeneratePost(request, env);
     }
 
+    if (request.method === "GET" && url.pathname === "/research") {
+      return handleResearch(env);
+    }
+
     const keyword = url.searchParams.get("keyword");
     const genre = url.searchParams.get("genre");
     const hits = url.searchParams.get("hits");
 
     const target = new URL(RAKUTEN_ENDPOINT);
-    target.searchParams.set("applicationId", APP_ID);
+    target.searchParams.set("applicationId", env.RAKUTEN_APP_ID);
     target.searchParams.set("affiliateId", AFFILIATE_ID);
-    target.searchParams.set("accessKey", ACCESS_KEY);
+    target.searchParams.set("accessKey", env.RAKUTEN_ACCESS_KEY);
     target.searchParams.set("format", "json");
 
     if (keyword) target.searchParams.set("keyword", keyword);
