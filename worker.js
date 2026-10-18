@@ -8,6 +8,13 @@ const ANTHROPIC_ENDPOINT = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_MODEL = "claude-haiku-4-5-20251001";
 const ANTHROPIC_VERSION = "2023-06-01";
 
+const THREADS_ME_ENDPOINT = "https://graph.threads.net/v1.0/me?fields=id,username";
+const THREADS_ACCOUNTS = [
+  { account: "yuyuoo127", secret: "THREADS_TOKEN_YUYUOO127" },
+  { account: "hoku_blank12", secret: "THREADS_TOKEN_HOKU_BLANK12" },
+  { account: "furatto", secret: "THREADS_TOKEN_FURATTO" },
+];
+
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -242,6 +249,40 @@ async function handleResearch(request, env) {
   return jsonResponse({ rawCount: allItems.length, count: items.length, excludedCount, items });
 }
 
+// トークンはAuthorizationヘッダーでのみ送り、レスポンス・ログには一切含めない
+async function checkThreadsAccount({ account, secret }, env) {
+  const token = env[secret];
+  if (!token) {
+    return { account, ok: false, username: null, id: null, error: `${secret} が設定されていません` };
+  }
+
+  try {
+    const upstreamResponse = await fetch(THREADS_ME_ENDPOINT, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await upstreamResponse.json().catch(() => ({}));
+
+    if (!upstreamResponse.ok) {
+      return {
+        account,
+        ok: false,
+        username: null,
+        id: null,
+        error: data.error?.message || `HTTP ${upstreamResponse.status}`,
+      };
+    }
+
+    return { account, ok: true, username: data.username ?? null, id: data.id ?? null };
+  } catch {
+    return { account, ok: false, username: null, id: null, error: "Threads APIへの接続に失敗しました" };
+  }
+}
+
+async function handleThreadsCheck(env) {
+  const results = await Promise.all(THREADS_ACCOUNTS.map((entry) => checkThreadsAccount(entry, env)));
+  return jsonResponse(results);
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
@@ -256,6 +297,10 @@ export default {
 
     if (request.method === "GET" && url.pathname === "/research") {
       return handleResearch(request, env);
+    }
+
+    if (request.method === "GET" && url.pathname === "/threads/check") {
+      return handleThreadsCheck(env);
     }
 
     const keyword = url.searchParams.get("keyword");
